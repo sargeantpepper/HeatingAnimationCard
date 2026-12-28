@@ -14,7 +14,7 @@ The flow is worked out from the relay and the TRVs. It is not measured.
 
 **HACS:** three-dot menu > Custom repositories > add `https://github.com/sargeantpepper/HeatingAnimationCard` with type **Dashboard**, then download it and refresh the browser.
 
-**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.0.0` as a JavaScript module resource, then hard-refresh.
+**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.1.0` as a JavaScript module resource, then hard-refresh.
 
 ## Set up
 
@@ -38,6 +38,7 @@ downstairs:
 |---|---|---|
 | `boiler` | found by name | Boiler relay (`switch` or `input_boolean`) |
 | `upstairs`, `downstairs` | guessed from names | TRVs on each floor, left to right |
+| `boiler_in_loft` | `true` | Draw the boiler in the loft; `false` draws it below the house |
 | `runtime` | | Run-time sensor for the pill (h, min, s or d) |
 | `runtime_label` | `Today` | Text before the run time |
 | `title` | `Heating` | Small title |

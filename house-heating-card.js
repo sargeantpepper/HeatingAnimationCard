@@ -8,11 +8,12 @@
  * Same start / keep-running rules as the "Boiler Call-for-Heat (from TRVs)" blueprint.
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.1.0";
 
 const DEFAULTS = {
   title: "Heating",
   boiler: "", // boiler relay (switch / input_boolean)
+  boiler_in_loft: true, // false draws it below the house
   runtime: "", // optional run-time sensor, shown in the pill
   runtime_label: "Today",
   upstairs: [], // climate entities, left to right
@@ -143,40 +144,46 @@ const FURNITURE = [
   [/./, `<path d="M14,-14H32L29,0H17z"/><path d="M23,-14C10,-18 8,-28 12,-34C20,-32 23,-24 23,-14C23,-26 27,-34 36,-36C38,-26 34,-16 23,-14z"/>`],
 ];
 
-const layout = (W, floors) => {
+const layout = (W, floors, loft) => {
   const x0 = 10, x1 = W - 10, ix0 = x0 + WALL, ix1 = x1 - WALL - DUCT;
   const perRow = Math.max(1, Math.floor((ix1 - ix0) / MIN_CELL));
-  const roof = Math.min(74, Math.max(50, W * 0.115)), top = roof + 6;
+  const apex = loft ? 22 : 6; // leaves room for the chimney
+  const roof = loft ? 124 : Math.min(74, Math.max(50, W * 0.115)), top = apex + roof;
+  const y0 = loft ? top + SLAB : top; // the loft has a floor of its own for the pipes
   const rows = floors.flatMap((f) => {
     const n = Math.ceil(f.rooms.length / perRow), size = Math.ceil(f.rooms.length / n);
     return Array.from({ length: n }, (_, i) => f.rooms.slice(i * size, (i + 1) * size));
   });
-  const base = top + rows.length * (ROOM_H + SLAB);
-  const F = ix1 + 10, R = ix1 + 24, by = base + 12;
+  const base = y0 + rows.length * (ROOM_H + SLAB);
+  const F = ix1 + 10, R = ix1 + 24, mid = Math.round(W / 2);
+  const B = loft ? { x: mid - 26, y: top - 64, w: 52, h: 60 } : { x: x1 - 66, y: base + 12, w: 66, h: PLANT - 14 };
+  // pipes between the boiler and the top or bottom of the riser
+  const out = loft ? [[mid + 12, B.y + B.h], [mid + 12, top + 6], [F, top + 6]] : [[F, B.y]];
+  const back = loft ? [[R, top + 15], [mid - 12, top + 15], [mid - 12, B.y + B.h]] : [[R, B.y]];
   const cells = [], slabs = [];
   rows.forEach((row, i) => {
-    const y = top + i * (ROOM_H + SLAB), fy = y + ROOM_H, w = (ix1 - ix0) / row.length;
+    const y = y0 + i * (ROOM_H + SLAB), fy = y + ROOM_H, w = (ix1 - ix0) / row.length;
     slabs.push(fy);
     row.forEach((r, j) => {
       const x = ix0 + j * w, rw = Math.min(56, Math.max(30, w - 68)), gap = Math.max(3, (w - rw - 46) / 3);
       const a = Math.round(x + gap), b = Math.round(a + rw);
       cells.push({
         r, x, y, w, fy, a, b, rw, fx: b + gap, first: !j,
-        flow: pipe([[F, by], [F, fy + 6], [a + 4, fy + 6], [a + 4, fy - 14]]),
-        ret: pipe([[b - 4, fy - 14], [b - 4, fy + 15], [R, fy + 15], [R, by]]),
+        flow: pipe([...out, [F, fy + 6], [a + 4, fy + 6], [a + 4, fy - 14]]),
+        ret: pipe([[b - 4, fy - 14], [b - 4, fy + 15], [R, fy + 15], ...back]),
       });
     });
   });
-  return { W, H: base + PLANT, x0, x1, ix0, ix1, roof, top, base, by, cells, slabs, bx: x1 - 66 };
+  return { W, H: base + (loft ? 32 : PLANT), loft, apex, B, x0, x1, ix0, ix1, roof, top, base, cells, slabs: loft ? [top, ...slabs] : slabs };
 };
 
 const draw = (L) => {
-  const { x0, x1, top, base } = L, mid = L.W / 2;
+  const { x0, x1, top, base, apex, B } = L, mid = L.W / 2;
   const each = (f) => L.cells.map(f).join("");
   const id = (c) => `data-room="${esc(c.r.id)}"`;
   const pipes = (cls, k) => each((c) => `<path class="${cls}" ${id(c)} d="${c[k]}"/>`);
-  const ch = x0 + (x1 - x0) * 0.78, cy = top - ((x1 + 8 - ch) / (x1 + 8 - mid)) * (L.roof);
-  const bcx = L.bx + 33;
+  const ch = L.loft ? mid + 40 : x0 + (x1 - x0) * 0.78, cy = top - ((x1 + 8 - ch) / (x1 + 8 - mid)) * (L.roof);
+  const bcx = B.x + B.w / 2, k = B.w / 66;
   return `<svg class="art" width="${L.W}" height="${L.H}" viewBox="0 0 ${L.W} ${L.H}" aria-hidden="true">
   <defs>
     <linearGradient id="glow" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="var(--hot)" stop-opacity=".55"/><stop offset="1" stop-color="var(--hot)" stop-opacity=".08"/></linearGradient>
@@ -184,7 +191,8 @@ const draw = (L) => {
   </defs>
   <g class="smoke">${[0, 1, 2].map((i) => `<circle cx="${ch + 7}" cy="${cy - 22}" r="4" style="animation-delay:${-i * 1.1}s"/>`).join("")}</g>
   <path class="wall" d="M${ch},${cy + 14}V${cy - 16}h14V${cy + 20}Z"/>
-  <path class="roof" d="M${x0 - 8},${top}L${mid},6L${x1 + 8},${top}Z"/>
+  <path class="roof" d="M${x0 - 8},${top}L${mid},${apex}L${x1 + 8},${top}Z"/>
+  ${L.loft ? `<path class="room" d="M${x0 + 20},${top}L${mid},${apex + 13}L${x1 - 20},${top}Z"/>` : ""}
   <rect class="room" x="${x0}" y="${top}" width="${x1 - x0}" height="${base - top}"/>
   <rect class="duct" x="${L.ix1}" y="${top}" width="${DUCT}" height="${base - top}"/>
   ${each((c) => `<rect class="glow" ${id(c)} x="${c.x}" y="${c.y}" width="${c.w}" height="${ROOM_H}" fill="url(#glow)"/>`)}
@@ -201,8 +209,8 @@ const draw = (L) => {
     for (let k = 0; k < 3; k++) waves += `<path style="animation-delay:${-k * 0.8}s" d="M${(c.a + ((k + 0.5) * c.rw) / 3).toFixed(1)},${y - 4}q-4,-4 0,-8t0,-8"/>`;
     return `<g class="rad" ${id(c)}><rect class="rb" x="${c.a}" y="${y}" width="${c.rw}" height="28" rx="4"/><rect class="rh" x="${c.a}" y="${y}" width="${c.rw}" height="28" rx="4" fill="url(#rad)"/><path class="fins" d="${fins}"/></g><g class="waves" ${id(c)}>${waves}</g>`;
   })}
-  <rect class="bb" x="${L.bx}" y="${L.by}" width="66" height="${PLANT - 14}" rx="10"/><circle class="bw" cx="${bcx}" cy="${L.by + 39}" r="24"/>
-  <g class="flame" transform="translate(${bcx},${L.by + 56}) scale(1.25)"><path class="f1" d="M0,0C-9,0 -12,-7 -9,-13C-8,-10 -6,-10 -6,-12C-6,-19 0,-21 1,-27C7,-22 11,-15 10,-8C10,-3 6,0 0,0Z"/><path class="f2" d="M0,0C-5,0 -6,-4 -4,-8C-2,-7 -1,-10 0,-14C4,-10 6,-6 5,-3C4,-1 2,0 0,0Z"/></g>
+  <rect class="bb" x="${B.x}" y="${B.y}" width="${B.w}" height="${B.h}" rx="${10 * k}"/><circle class="bw" cx="${bcx}" cy="${B.y + B.h / 2}" r="${24 * k}"/>
+  <g class="flame" transform="translate(${bcx},${B.y + B.h / 2 + 17 * k}) scale(${1.25 * k})"><path class="f1" d="M0,0C-9,0 -12,-7 -9,-13C-8,-10 -6,-10 -6,-12C-6,-19 0,-21 1,-27C7,-22 11,-15 10,-8C10,-3 6,0 0,0Z"/><path class="f2" d="M0,0C-5,0 -6,-4 -4,-8C-2,-7 -1,-10 0,-14C4,-10 6,-6 5,-3C4,-1 2,0 0,0Z"/></g>
   </svg>`;
 };
 
@@ -251,7 +259,8 @@ const STYLE = `
   .rn,.rd { font-size:12px; line-height:16px; color:color-mix(in srgb, var(--fg) 85%, transparent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rt { font-size:23px; font-weight:700; line-height:29px; color:var(--tt); font-variant-numeric:tabular-nums; } .rd { font-variant-numeric:tabular-nums; }
   .bl { position:absolute; display:block; text-align:right; padding:16px 10px 0 0; color:var(--secondary-text-color); font-size:13px; line-height:18px; } .bl b { display:block; font-size:16px; line-height:22px; color:var(--fg); }
-  .legend { position:absolute; font-size:12px; line-height:21px; color:var(--secondary-text-color); padding-top:15px; } .legend div { white-space:nowrap; }
+  .legend { position:absolute; font-size:12px; line-height:21px; color:var(--secondary-text-color); padding-top:15px; }
+  .legend.line { display:flex; justify-content:center; gap:20px; padding:0; } .legend div { white-space:nowrap; }
   .legend i { display:inline-block; width:18px; height:5px; border-radius:3px; margin-right:7px; vertical-align:2px; } .legend b { color:var(--fg); }
 `;
 
@@ -365,11 +374,11 @@ class HouseHeatingCard extends HTMLElement {
       stage.innerHTML = "";
       return;
     }
-    const L = layout(W, m.floors);
+    const L = layout(W, m.floors, c.boiler_in_loft !== false);
     const at = (x, y, w, h) => `style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"`;
     stage.innerHTML = draw(L)
       + L.cells.map((k) => `<button class="rm" data-rl="${esc(k.r.id)}" data-e="${esc(k.r.id)}" ${at(k.x, k.y, k.w, ROOM_H)}><div class="rn">${esc(k.r.name)}</div><div class="rt"></div><div class="rd"></div></button>`).join("")
-      + `<div class="legend" ${at(L.x0 + 4, L.by, 120, 70)}></div><button class="bl" data-e="${esc(m.boiler.id)}" ${at(L.x0 + 124, L.by, L.x1 - L.x0 - 124, PLANT - 14)}><div style="margin-right:66px"><b></b><span></span></div></button>`;
+      + `<div class="legend ${L.loft ? "line" : ""}" ${at(L.x0 + 4, L.base + 12, L.loft ? L.x1 - L.x0 - 8 : 120, L.loft ? 20 : 70)}></div><button class="bl" data-e="${esc(m.boiler.id)}" ${at(L.B.x - 108, L.B.y, L.B.w + 108, L.B.h)}><div style="margin-right:${L.B.w}px"><b></b><span></span></div></button>`;
     this._legend = "";
     // return dashes count back from the boiler, so rooms sharing a pipe move as one
     stage.querySelectorAll(".dash.r").forEach((p) => p.style.setProperty("--o", `${(-(p.getTotalLength() % DASH)).toFixed(2)}px`));
@@ -439,6 +448,7 @@ const SCHEMA = [
   row("boiler", "Boiler relay", { entity: { domain: ["switch", "input_boolean"] } }),
   row("upstairs", "Upstairs rooms, left to right", climates),
   row("downstairs", "Downstairs rooms, left to right", climates),
+  row("boiler_in_loft", "Boiler is in the loft", { boolean: {} }),
   row("runtime", "Boiler run-time sensor (optional)", { entity: { domain: "sensor" } }),
   row("runtime_label", "Text before the run time", { text: {} }),
   row("title", "Title", { text: {} }),
