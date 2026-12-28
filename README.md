@@ -6,6 +6,8 @@ An animated cutaway of your house for Home Assistant, for a boiler switched by o
 
 - While the boiler is on, hot water runs to the rooms that want heat, their radiators and rooms glow, and the return runs back.
 - Each room shows its current and target temperature. Tap a room, the boiler or the run time for details.
+- Optional check in / check out switch in each room, for rooms whose comfort heating you turn on and off. Checked-out rooms are dimmed.
+- Can fill the whole page.
 - Works on phones and with light and dark themes. The animation stops when off screen or when the device asks for reduced motion.
 
 The flow is worked out from the relay and the TRVs. It is not measured.
@@ -14,7 +16,7 @@ The flow is worked out from the relay and the TRVs. It is not measured.
 
 **HACS:** three-dot menu > Custom repositories > add `https://github.com/sargeantpepper/HeatingAnimationCard` with type **Dashboard**, then download it and refresh the browser.
 
-**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.1.0` as a JavaScript module resource, then hard-refresh.
+**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.2.0` as a JavaScript module resource, then hard-refresh.
 
 ## Set up
 
@@ -30,7 +32,14 @@ upstairs:
 downstairs:
   - climate.living_room_trv
   - climate.kitchen_trv
+checkins:
+  climate.master_bedroom_trv: input_boolean.master_bedroom_occupied
+fill_page: true
 ```
+
+**Check in / out:** pick a helper for each room under **Check in / out** in the editor. The card only turns that helper on (in) or off (out). Your own automation decides what that does to the temperature.
+
+**Fill the page:** set `fill_page: true` and put the card in a view of type **Panel (single card)**.
 
 ## Options
 
@@ -38,6 +47,9 @@ downstairs:
 |---|---|---|
 | `boiler` | found by name | Boiler relay (`switch` or `input_boolean`) |
 | `upstairs`, `downstairs` | guessed from names | TRVs on each floor, left to right |
+| `checkins` | | Helper per TRV: `input_boolean`, `switch`, or a select with in / out options |
+| `checkins_inverted` | `false` | Set to `true` if "on" means checked out |
+| `fill_page` | `false` | Grow to the bottom of the screen |
 | `boiler_in_loft` | `true` | Draw the boiler in the loft; `false` draws it below the house |
 | `runtime` | | Run-time sensor for the pill (h, min, s or d) |
 | `runtime_label` | `Today` | Text before the run time |
@@ -54,4 +66,4 @@ downstairs:
 | `glass_background` | `false` | Frosted glass effect |
 | `card_background` | | Background colour, e.g. `#483d51` |
 
-Set `start_delta`, `stop_delta`, `min_off_minutes` and `use_hvac_action` to match your boiler automation. The card only displays; it never controls the heating.
+Set `start_delta`, `stop_delta`, `min_off_minutes` and `use_hvac_action` to match your boiler automation. The card never changes a TRV or the boiler; the check-in switches only change the helpers you pick.

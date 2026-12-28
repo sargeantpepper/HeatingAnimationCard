@@ -8,7 +8,7 @@
  * Same start / keep-running rules as the "Boiler Call-for-Heat (from TRVs)" blueprint.
  */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.2.0";
 
 const DEFAULTS = {
   title: "Heating",
@@ -18,6 +18,9 @@ const DEFAULTS = {
   runtime_label: "Today",
   upstairs: [], // climate entities, left to right
   downstairs: [],
+  checkins: {}, // check in / out per room, e.g. { climate.office_trv: input_boolean.office }
+  checkins_inverted: false, // true if "on" means checked out
+  fill_page: false, // grow to the bottom of the screen (for a panel view)
   names: {}, // optional, e.g. { climate.master_bedroom_trv: Main bedroom }
   strip_suffix: " TRV",
   flow_temp: "", // optional sensors
@@ -70,11 +73,32 @@ const findRooms = (states, cfg) => {
 };
 const findBoiler = (states, cfg) => cfg.boiler || Object.keys(states).find((id) => /^(switch|input_boolean)\..*boiler/.test(id) && !IGNORE.test(id)) || "";
 
+// ---------- check in / out ----------
+
+const isSelect = (id) => /^(input_)?select\./.test(id);
+const OUT = /out|away|empty|vacant|^off$|^no$/i;
+const readCheckin = (states, cfg, room) => {
+  const id = (cfg.checkins || {})[room];
+  if (!id) return null;
+  const s = states[id];
+  if (!s || ["unavailable", "unknown"].includes(s.state)) return { id, state: "" };
+  const out = isSelect(id) ? OUT.test(s.state) : (s.state !== "on") !== !!cfg.checkins_inverted;
+  return { id, state: out ? "out" : "in", since: s.last_changed };
+};
+const setCheckin = (hass, cfg, id, to) => {
+  if (isSelect(id)) {
+    const option = ((hass.states[id].attributes || {}).options || []).find((o) => OUT.test(o) === (to === "out"));
+    if (!option) return Promise.reject(new Error("no matching option"));
+    return hass.callService(id.split(".")[0], "select_option", { entity_id: id, option });
+  }
+  return hass.callService("homeassistant", (to === "in") !== !!cfg.checkins_inverted ? "turn_on" : "turn_off", { entity_id: id });
+};
+
 // ---------- what the heating is doing ----------
 
 const compute = (states, cfg, now) => {
   const room = (id) => {
-    const t = states[id], r = { id, name: friendly(states, cfg, id), cur: null, tgt: null, start: false, keep: false, kind: "missing" };
+    const t = states[id], r = { id, name: friendly(states, cfg, id), cur: null, tgt: null, start: false, keep: false, kind: "missing", checkin: readCheckin(states, cfg, id) };
     if (!t) return r;
     if (["unavailable", "unknown"].includes(t.state)) return { ...r, kind: "offline" };
     r.cur = num(t.attributes.current_temperature);
@@ -115,7 +139,7 @@ const compute = (states, cfg, now) => {
 
 // ---------- drawing ----------
 
-const DASH = 24, SLAB = 22, ROOM_H = 142, PLANT = 92, DUCT = 34, WALL = 5, MIN_CELL = 86;
+const DASH = 24, SLAB = 22, ROOM_H = 142, SWITCH_H = 40, PLANT = 92, DUCT = 34, WALL = 5, MIN_CELL = 86;
 
 const pipe = (p, r = 5) => {
   let d = `M${p[0]}`;
@@ -144,7 +168,7 @@ const FURNITURE = [
   [/./, `<path d="M14,-14H32L29,0H17z"/><path d="M23,-14C10,-18 8,-28 12,-34C20,-32 23,-24 23,-14C23,-26 27,-34 36,-36C38,-26 34,-16 23,-14z"/>`],
 ];
 
-const layout = (W, floors, loft) => {
+const layout = (W, floors, loft, RH) => {
   const x0 = 10, x1 = W - 10, ix0 = x0 + WALL, ix1 = x1 - WALL - DUCT;
   const perRow = Math.max(1, Math.floor((ix1 - ix0) / MIN_CELL));
   const apex = loft ? 22 : 6; // leaves room for the chimney
@@ -154,7 +178,7 @@ const layout = (W, floors, loft) => {
     const n = Math.ceil(f.rooms.length / perRow), size = Math.ceil(f.rooms.length / n);
     return Array.from({ length: n }, (_, i) => f.rooms.slice(i * size, (i + 1) * size));
   });
-  const base = y0 + rows.length * (ROOM_H + SLAB);
+  const base = y0 + rows.length * (RH + SLAB);
   const F = ix1 + 10, R = ix1 + 24, mid = Math.round(W / 2);
   const B = loft ? { x: mid - 26, y: top - 64, w: 52, h: 60 } : { x: x1 - 66, y: base + 12, w: 66, h: PLANT - 14 };
   // pipes between the boiler and the top or bottom of the riser
@@ -162,7 +186,7 @@ const layout = (W, floors, loft) => {
   const back = loft ? [[R, top + 15], [mid - 12, top + 15], [mid - 12, B.y + B.h]] : [[R, B.y]];
   const cells = [], slabs = [];
   rows.forEach((row, i) => {
-    const y = y0 + i * (ROOM_H + SLAB), fy = y + ROOM_H, w = (ix1 - ix0) / row.length;
+    const y = y0 + i * (RH + SLAB), fy = y + RH, w = (ix1 - ix0) / row.length;
     slabs.push(fy);
     row.forEach((r, j) => {
       const x = ix0 + j * w, rw = Math.min(56, Math.max(30, w - 68)), gap = Math.max(3, (w - rw - 46) / 3);
@@ -174,7 +198,22 @@ const layout = (W, floors, loft) => {
       });
     });
   });
-  return { W, H: base + (loft ? 32 : PLANT), loft, apex, B, x0, x1, ix0, ix1, roof, top, base, cells, slabs: loft ? [top, ...slabs] : slabs };
+  return { W, RH, H: base + (loft ? 32 : PLANT), loft, apex, B, x0, x1, ix0, ix1, roof, top, base, cells, slabs: loft ? [top, ...slabs] : slabs };
+};
+
+// Filling the page: enlarge the drawing as far as the space allows, then stretch the rooms to use the rest
+const fit = (W, avail, floors, loft, RH) => {
+  for (let k = avail ? 2.4 : 1; k > 1.001; k -= 0.05) {
+    const w = Math.floor(W / k);
+    if (w < 560) continue;
+    const spare = avail / k - layout(w, floors, loft, RH).H;
+    if (spare >= 0) return { k, L: stretch(w, avail / k, floors, loft, RH) };
+  }
+  return { k: 1, L: avail ? stretch(W, avail, floors, loft, RH) : layout(W, floors, loft, RH) };
+};
+const stretch = (W, H, floors, loft, RH) => {
+  const L = layout(W, floors, loft, RH), rows = L.slabs.length - (loft ? 1 : 0);
+  return layout(W, floors, loft, RH + Math.max(0, Math.min(140, Math.floor((H - L.H) / rows))));
 };
 
 const draw = (L) => {
@@ -195,10 +234,11 @@ const draw = (L) => {
   ${L.loft ? `<path class="room" d="M${x0 + 20},${top}L${mid},${apex + 13}L${x1 - 20},${top}Z"/>` : ""}
   <rect class="room" x="${x0}" y="${top}" width="${x1 - x0}" height="${base - top}"/>
   <rect class="duct" x="${L.ix1}" y="${top}" width="${DUCT}" height="${base - top}"/>
-  ${each((c) => `<rect class="glow" ${id(c)} x="${c.x}" y="${c.y}" width="${c.w}" height="${ROOM_H}" fill="url(#glow)"/>`)}
+  ${each((c) => `<rect class="glow" ${id(c)} x="${c.x}" y="${c.y}" width="${c.w}" height="${L.RH}" fill="url(#glow)"/>`)}
+  ${each((c) => `<rect class="shade" data-shade="${esc(c.r.id)}" x="${c.x}" y="${c.y}" width="${c.w}" height="${L.RH}"/>`)}
   ${L.slabs.map((y) => `<rect class="slab" x="${x0}" y="${y}" width="${x1 - x0}" height="${SLAB}"/>`).join("")}
   <rect class="wall" x="${x0}" y="${top}" width="${WALL}" height="${base - top}"/><rect class="wall" x="${x1 - WALL}" y="${top}" width="${WALL}" height="${base - top}"/>
-  ${each((c) => (c.first ? "" : `<rect class="wall" x="${c.x - 1.5}" y="${c.y}" width="3" height="${ROOM_H}"/>`))}
+  ${each((c) => (c.first ? "" : `<rect class="wall" x="${c.x - 1.5}" y="${c.y}" width="3" height="${L.RH}"/>`))}
   ${each((c) => `<g class="furn" transform="translate(${c.fx.toFixed(1)},${c.fy})">${FURNITURE.find(([re]) => re.test(c.r.name))[1]}</g>`)}
   ${pipes("halo", "ret")}${pipes("base", "ret")}${pipes("live r", "ret")}${pipes("dash r", "ret")}
   ${pipes("halo", "flow")}${pipes("base", "flow")}${pipes("live f", "flow")}${pipes("dash f", "flow")}
@@ -258,6 +298,12 @@ const STYLE = `
   .rm { position:absolute; display:flex; flex-direction:column; justify-content:flex-start; padding:9px 1px 0 8px; overflow:hidden; }
   .rn,.rd { font-size:12px; line-height:16px; color:color-mix(in srgb, var(--fg) 85%, transparent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rt { font-size:23px; font-weight:700; line-height:29px; color:var(--tt); font-variant-numeric:tabular-nums; } .rd { font-variant-numeric:tabular-nums; }
+  .sw { position:absolute; display:flex; box-sizing:border-box; border-radius:14px; background:color-mix(in srgb, var(--fg) 12%, var(--cardbg)); padding:2px; }
+  .sw button { flex:1; min-width:0; display:flex; align-items:center; justify-content:center; gap:5px; border-radius:12px; --mdc-icon-size:18px; font-size:12px; color:color-mix(in srgb, var(--fg) 75%, transparent); }
+  .sw button.sel { font-weight:700; color:#1d1b20; background:#8d929d; } .sw button.sel.in { background:#6fd8a8; }
+  .sw.wait button.sel { animation:hh-wait 1s ease-in-out infinite; } .sw.dead { opacity:.4; } .sw.dead button { cursor:not-allowed; }
+  @keyframes hh-wait { 50% { opacity:.5; } }
+  .shade { fill:#000; opacity:0; transition:opacity .6s; } .shade.out { opacity:.2; }
   .bl { position:absolute; display:block; text-align:right; padding:16px 10px 0 0; color:var(--secondary-text-color); font-size:13px; line-height:18px; } .bl b { display:block; font-size:16px; line-height:22px; color:var(--fg); }
   .legend { position:absolute; font-size:12px; line-height:21px; color:var(--secondary-text-color); padding-top:15px; }
   .legend.line { display:flex; justify-content:center; gap:20px; padding:0; } .legend div { white-space:nowrap; }
@@ -310,6 +356,8 @@ class HouseHeatingCard extends HTMLElement {
       this._motion();
     });
     this._io.observe(this);
+    this._rs = () => this._update();
+    window.addEventListener("resize", this._rs);
     this._mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     this._mqf = () => this._motion();
     this._mq.addEventListener("change", this._mqf);
@@ -320,6 +368,7 @@ class HouseHeatingCard extends HTMLElement {
     clearInterval(this._timer);
     this._ro.disconnect();
     this._io.disconnect();
+    window.removeEventListener("resize", this._rs);
     this._mq.removeEventListener("change", this._mqf);
   }
 
@@ -337,14 +386,16 @@ class HouseHeatingCard extends HTMLElement {
   _update() {
     if (!this._hass || !this._config || !this.isConnected) return;
     if (!this._q("ha-card")) this._frame();
-    const W = Math.min(960, Math.floor(this._q(".box").clientWidth));
+    const box = this._q(".box"), fill = this._config.fill_page;
+    const W = Math.min(fill ? Infinity : 960, Math.floor(box.clientWidth));
     if (W < 180) return; // not laid out yet; the ResizeObserver calls back
     const m = compute(this._hass.states, this._config, Date.now());
     // redraw only when the shape changes, so state changes don't restart the animation
-    const key = JSON.stringify([W, this._config, m.floors.map((f) => f.rooms.map((r) => [r.id, r.name]))]);
+    const avail = fill ? Math.max(0, Math.floor(window.innerHeight - box.getBoundingClientRect().top - window.scrollY - 30)) : 0;
+    const key = JSON.stringify([W, avail, this._config, m.floors.map((f) => f.rooms.map((r) => [r.id, r.name]))]);
     if (key !== this._key) {
       this._key = key;
-      this._build(W, m);
+      this._build(W, avail, m);
     }
     this._paint(m);
   }
@@ -354,12 +405,33 @@ class HouseHeatingCard extends HTMLElement {
       <div class="head"><div class="badge"><ha-icon></ha-icon></div><div class="ht"><div class="title"></div><div class="hl"></div><div class="sub"></div></div>
       <button class="pill" hidden><ha-icon></ha-icon><span></span></button></div><div class="box"><div class="stage"></div></div></ha-card>`;
     this._q("ha-card").addEventListener("click", (ev) => {
+      const to = ev.target.closest("[data-to]");
+      if (to) {
+        this._check(to.parentElement.dataset.sw, to.dataset.to);
+        return;
+      }
       const el = ev.target.closest("[data-e]");
       if (el && el.dataset.e) this.dispatchEvent(new CustomEvent("hass-more-info", { bubbles: true, composed: true, detail: { entityId: el.dataset.e } }));
     });
   }
 
-  _build(W, m) {
+  // Show the choice straight away, and go back to the real state if it doesn't take
+  _check(room, to) {
+    const now = readCheckin(this._hass.states, this._config, room);
+    this._pending = this._pending || {};
+    if (!now || !now.state || this._pending[room] || now.state === to) return;
+    const done = () => {
+      clearTimeout(timer);
+      delete this._pending[room];
+      this._update();
+    };
+    const timer = setTimeout(done, 5000);
+    this._pending[room] = { to, done };
+    this._update();
+    setCheckin(this._hass, this._config, now.id, to).catch(done);
+  }
+
+  _build(W, avail, m) {
     const c = this._config, op = Math.max(0, Math.min(100, Number(c.background_opacity ?? 100)));
     const bg = c.card_background || "var(--ha-card-background, var(--card-background-color, #fff))";
     this._q("ha-card").style.cssText = [
@@ -369,15 +441,20 @@ class HouseHeatingCard extends HTMLElement {
       op < 100 ? "box-shadow:none" : "",
     ].filter(Boolean).join(";");
     const stage = this._q(".stage");
-    stage.style.width = `${W}px`;
     if (!m.rooms.length) {
       stage.innerHTML = "";
+      stage.style.cssText = this._q(".box").style.cssText = "";
       return;
     }
-    const L = layout(W, m.floors, c.boiler_in_loft !== false);
+    const switches = m.rooms.some((r) => r.checkin);
+    const { k: scale, L } = fit(W, avail, m.floors, c.boiler_in_loft !== false, ROOM_H + (switches ? SWITCH_H : 0));
+    stage.style.cssText = `width:${L.W}px;height:${L.H}px;${scale > 1 ? `margin:0;transform-origin:0 0;transform:scale(${W / L.W})` : ""}`;
+    this._q(".box").style.height = scale > 1 ? `${Math.ceil((L.H * W) / L.W)}px` : "";
     const at = (x, y, w, h) => `style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"`;
     stage.innerHTML = draw(L)
-      + L.cells.map((k) => `<button class="rm" data-rl="${esc(k.r.id)}" data-e="${esc(k.r.id)}" ${at(k.x, k.y, k.w, ROOM_H)}><div class="rn">${esc(k.r.name)}</div><div class="rt"></div><div class="rd"></div></button>`).join("")
+      + L.cells.map((k) => `<button class="rm" data-rl="${esc(k.r.id)}" data-e="${esc(k.r.id)}" ${at(k.x, k.y, k.w, L.RH)}><div class="rn">${esc(k.r.name)}</div><div class="rt"></div><div class="rd"></div></button>`).join("")
+      + L.cells.filter((k) => k.r.checkin).map((k) => `<div class="sw" data-sw="${esc(k.r.id)}" role="group" aria-label="${esc(k.r.name)}" ${at(k.x + 6, k.y + 74, Math.min(k.w - 12, 170), 38)}>${[["in", "mdi:login", "In"], ["out", "mdi:logout", "Out"]].map(([to, ic, label]) =>
+        `<button class="${to}" data-to="${to}" aria-label="Check ${to}" title="Check ${to}"><ha-icon icon="${ic}"></ha-icon>${k.w >= 130 ? label : ""}</button>`).join("")}</div>`).join("")
       + `<div class="legend ${L.loft ? "line" : ""}" ${at(L.x0 + 4, L.base + 12, L.loft ? L.x1 - L.x0 - 8 : 120, L.loft ? 20 : 70)}></div><button class="bl" data-e="${esc(m.boiler.id)}" ${at(L.B.x - 108, L.B.y, L.B.w + 108, L.B.h)}><div style="margin-right:${L.B.w}px"><b></b><span></span></div></button>`;
     this._legend = "";
     // return dashes count back from the boiler, so rooms sharing a pipe move as one
@@ -420,6 +497,24 @@ class HouseHeatingCard extends HTMLElement {
       text(el.querySelector(".rd"), detail);
       el.title = `${r.name}: ${detail}`;
     });
+    stage.querySelectorAll("[data-shade]").forEach((el) => {
+      const k = by[el.dataset.shade].checkin;
+      el.classList.toggle("out", !!k && k.state === "out");
+    });
+    stage.querySelectorAll("[data-sw]").forEach((el) => {
+      const k = by[el.dataset.sw].checkin, wait = (this._pending || {})[el.dataset.sw];
+      if (wait && k.state === wait.to) {
+        wait.done(); // paints again
+        return;
+      }
+      const shown = wait ? wait.to : k.state;
+      el.className = `sw ${wait ? "wait" : ""} ${k.state ? "" : "dead"}`;
+      el.title = !k.state ? `${k.id} is not available` : `Checked ${k.state} for ${fmtMin((Date.now() - new Date(k.since).getTime()) / 60000)}`;
+      el.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("sel", b.dataset.to === shown);
+        b.setAttribute("aria-pressed", b.dataset.to === shown);
+      });
+    });
     text(this._q(".bl b"), { on: "Boiler on", off: "Boiler off", missing: "No boiler" }[m.boiler.state] || "Boiler offline");
     text(this._q(".bl span"), ["on", "off"].includes(m.boiler.state) ? fmtMin(m.boiler.min) : "");
     const temp = (id) => (id ? ` <b>${st[id] && num(st[id].state) != null ? `${num(st[id].state).toFixed(1)}°` : "–"}</b>` : "");
@@ -455,6 +550,7 @@ const SCHEMA = [
   row("strip_suffix", "Text to remove from the end of names", { text: {} }),
   row("flow_temp", "Boiler flow temperature (optional)", temperature),
   row("return_temp", "Boiler return temperature (optional)", temperature),
+  row("fill_page", "Fill the page (use a Panel view)", { boolean: {} }),
   row("animate", "Animate", { boolean: {} }),
   { type: "expandable", name: "", flatten: true, title: "Boiler rules (match your boiler automation)", schema: [
     row("start_delta", "Start below setpoint by", { number: { min: 0, max: 3, step: 0.1, mode: "box", unit_of_measurement: "°C" } }),
@@ -468,6 +564,15 @@ const SCHEMA = [
     row("card_background", "Background colour (optional, e.g. #483d51)", { text: {} }),
   ] },
 ];
+
+// one check-in picker per room
+const checkinSchema = (states, c) => {
+  const rooms = findRooms(states, c);
+  return { type: "expandable", name: "", flatten: true, title: "Check in / out", schema: [
+    ...[...rooms.upstairs, ...rooms.downstairs].map((id) => row(`checkin:${id}`, friendly(states, c, id), { entity: { domain: ["input_boolean", "switch", "input_select", "select"] } })),
+    row("checkins_inverted", "\"On\" means checked out", { boolean: {} }),
+  ] };
+};
 
 class HouseHeatingCardEditor extends HTMLElement {
   setConfig(config) {
@@ -488,10 +593,16 @@ class HouseHeatingCardEditor extends HTMLElement {
       this.textContent = "";
       this._form = document.createElement("ha-form");
       this._form.computeLabel = (s) => s.label || s.title || s.name;
-      this._form.schema = SCHEMA;
       this._form.addEventListener("value-changed", (ev) => {
         ev.stopPropagation();
-        const out = { ...this._config, ...ev.detail.value };
+        const out = { ...this._config, ...ev.detail.value }, checkins = { ...(this._config.checkins || {}) };
+        for (const k of Object.keys(out)) {
+          if (!k.startsWith("checkin:")) continue;
+          if (out[k]) checkins[k.slice(8)] = out[k];
+          else delete checkins[k.slice(8)];
+          delete out[k];
+        }
+        out.checkins = checkins;
         for (const k of Object.keys(out)) if (k in DEFAULTS && !(k in this._config) && JSON.stringify(out[k]) === JSON.stringify(DEFAULTS[k])) delete out[k];
         this._config = out;
         this.dispatchEvent(new CustomEvent("config-changed", { bubbles: true, composed: true, detail: { config: out } }));
@@ -499,8 +610,13 @@ class HouseHeatingCardEditor extends HTMLElement {
       this.append(this._form);
     }
     const c = { ...DEFAULTS, ...this._config };
+    const extra = checkinSchema(this._hass.states, c), key = JSON.stringify(extra);
+    if (key !== this._schemaKey) {
+      this._schemaKey = key;
+      this._form.schema = [...SCHEMA.slice(0, 3), extra, ...SCHEMA.slice(3)];
+    }
     this._form.hass = this._hass;
-    this._form.data = { ...c, boiler: findBoiler(this._hass.states, c), ...findRooms(this._hass.states, c) };
+    this._form.data = { ...Object.fromEntries(Object.entries(c.checkins || {}).map(([k, v]) => [`checkin:${k}`, v])), ...c, boiler: findBoiler(this._hass.states, c), ...findRooms(this._hass.states, c) };
   }
 }
 
