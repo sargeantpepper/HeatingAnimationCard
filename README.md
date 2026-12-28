@@ -16,7 +16,7 @@ The flow is worked out from the relay and the TRVs. It is not measured.
 
 **HACS:** three-dot menu > Custom repositories > add `https://github.com/sargeantpepper/HeatingAnimationCard` with type **Dashboard**, then download it and refresh the browser.
 
-**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.2.0` as a JavaScript module resource, then hard-refresh.
+**By hand:** copy `house-heating-card.js` to `/config/www/`, add `/local/house-heating-card.js?v=1.3.0` as a JavaScript module resource, then hard-refresh.
 
 ## Set up
 
@@ -50,6 +50,7 @@ fill_page: true
 | `checkins` | | Helper per TRV: `input_boolean`, `switch`, or a select with in / out options |
 | `checkins_inverted` | `false` | Set to `true` if "on" means checked out |
 | `fill_page` | `false` | Grow to the bottom of the screen |
+| `no_demand` | | TRVs that never start the boiler. They show "Waiting" until it runs for another room |
 | `boiler_in_loft` | `true` | Draw the boiler in the loft; `false` draws it below the house |
 | `runtime` | | Run-time sensor for the pill (h, min, s or d) |
 | `runtime_label` | `Today` | Text before the run time |

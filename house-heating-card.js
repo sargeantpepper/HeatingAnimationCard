@@ -8,7 +8,7 @@
  * Same start / keep-running rules as the "Boiler Call-for-Heat (from TRVs)" blueprint.
  */
 
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.3.0";
 
 const DEFAULTS = {
   title: "Heating",
@@ -18,6 +18,7 @@ const DEFAULTS = {
   runtime_label: "Today",
   upstairs: [], // climate entities, left to right
   downstairs: [],
+  no_demand: [], // TRVs that never start the boiler; they only warm up while it runs for another room
   checkins: {}, // check in / out per room, e.g. { climate.office_trv: input_boolean.office }
   checkins_inverted: false, // true if "on" means checked out
   fill_page: false, // grow to the bottom of the screen (for a panel view)
@@ -118,9 +119,14 @@ const compute = (states, cfg, now) => {
   const id = findBoiler(states, cfg), b = states[id];
   const boiler = { id, state: b ? b.state : "missing", min: b ? Math.max(0, (now - new Date(b.last_changed).getTime()) / 60000) : 0 };
   const on = boiler.state === "on";
-  for (const r of rooms) r.hot = on && r.keep;
+  for (const r of rooms) {
+    r.hot = on && r.keep; // an open TRV gets hot water whoever asked for it
+    r.asks = !list(cfg.no_demand).includes(r.id);
+    if (r.kind === "calling" && !r.asks && !on) r.kind = "waiting";
+  }
 
-  const calling = rooms.filter((r) => r.keep), starting = rooms.filter((r) => r.start);
+  const calling = rooms.filter((r) => r.keep && r.asks), starting = rooms.filter((r) => r.start && r.asks);
+  const passive = rooms.filter((r) => r.keep && !r.asks);
   const lost = rooms.filter((r) => r.kind === "offline" || r.kind === "missing").length;
   const who = (a) => (a.length > 2 ? `${a.length} rooms` : and(a.map((r) => r.name)));
   const been = `Boiler ${on ? "on" : "off"} for ${fmtMin(boiler.min)}`;
@@ -128,10 +134,11 @@ const compute = (states, cfg, now) => {
   if (!rooms.length) [tone, head, why] = ["bad", "No TRVs found", "Edit the card and pick your rooms."];
   else if (!id) [tone, head, why] = ["bad", "No boiler relay set", "Edit the card and pick the relay."];
   else if (!["on", "off"].includes(boiler.state)) [tone, head, why] = ["bad", boiler.state === "missing" ? "Boiler relay not found" : "Boiler relay offline", id];
-  else if (on && calling.length) [tone, head, why] = ["heat", `Heating ${who(calling)}`, been];
-  else if (on) [tone, head, why] = ["heat", "Finishing its run", `No room needs more heat. ${been}`];
+  else if (on && calling.length) [tone, head, why] = ["heat", `Heating ${who(rooms.filter((r) => r.hot))}`, been];
+  else if (on) [tone, head, why] = ["heat", "Finishing its run", `No room is asking for more heat. ${been}`];
   else if (starting.length) [tone, head, why] = ["wait", `${who(starting)} need${starting.length === 1 ? "s" : ""} heat`, boiler.min < Number(cfg.min_off_minutes) ? `Boiler resting, off for ${fmtMin(boiler.min)}` : been];
   else if (calling.length) [tone, head, why] = ["ok", "No heat needed yet", `${who(calling)} just below target. ${been}`];
+  else if (passive.length) [tone, head, why] = ["ok", "No rooms asking for heat", `${who(passive)} will warm up when the boiler next runs. ${been}`];
   else [tone, head, why] = ["ok", "No rooms need heat", been];
   if (lost && rooms.length) why += ` · ${lost} TRV${lost > 1 ? "s" : ""} offline`;
   return { floors, rooms, boiler, tone, head, why };
@@ -491,7 +498,7 @@ class HouseHeatingCard extends HTMLElement {
     stage.querySelectorAll("[data-room]").forEach((el) => el.classList.toggle("hot", by[el.dataset.room].hot));
     stage.querySelectorAll("[data-rl]").forEach((el) => {
       const r = by[el.dataset.rl], tgt = r.tgt == null ? "" : `${r.tgt.toFixed(1)}°`;
-      const [tone, detail] = { calling: ["heat", tgt ? `Heat to ${tgt}` : "Needs heat"], ok: ["ok", tgt ? `Target ${tgt}` : "–"], off: ["off", "Off"], offline: ["bad", "Offline"], missing: ["bad", "Not found"] }[r.kind];
+      const [tone, detail] = { calling: ["heat", tgt ? `Heat to ${tgt}` : "Needs heat"], waiting: ["off", tgt ? `Waiting · ${tgt}` : "Waiting"], ok: ["ok", tgt ? `Target ${tgt}` : "–"], off: ["off", "Off"], offline: ["bad", "Offline"], missing: ["bad", "Not found"] }[r.kind];
       el.className = `rm t-${tone}`;
       text(el.querySelector(".rt"), r.cur == null ? "–" : `${r.cur.toFixed(1)}°`);
       text(el.querySelector(".rd"), detail);
@@ -544,6 +551,7 @@ const SCHEMA = [
   row("upstairs", "Upstairs rooms, left to right", climates),
   row("downstairs", "Downstairs rooms, left to right", climates),
   row("boiler_in_loft", "Boiler is in the loft", { boolean: {} }),
+  row("no_demand", "Rooms that don't request heat from the boiler", climates),
   row("runtime", "Boiler run-time sensor (optional)", { entity: { domain: "sensor" } }),
   row("runtime_label", "Text before the run time", { text: {} }),
   row("title", "Title", { text: {} }),
